@@ -908,7 +908,7 @@ const cleanHidden = list => (Array.isArray(list) ? list : []).slice(0, 5000)
    A RomM server keeps emulator saves per ROM. Sign-in, the token and every request stay here (app\romm.js); the page
    only gets the address, the user name and results. Getting a save backs up the one here first ("before RomM"). */
 const { safeStorage } = require('electron');
-const { makeClient, SAVE_EXT } = require('./romm');
+const { makeClient, SAVE_EXT, STATE_EXT } = require('./romm');
 const ROMM_FILE = () => process.env.SAVECUBE_ROMMFILE || path.join(app.getPath('userData'), 'romm.json');   // tests: a scratch file
 let rommClient = null;
 const romm = () => rommClient || (rommClient = makeClient(ROMM_FILE(), {
@@ -916,30 +916,34 @@ const romm = () => rommClient || (rommClient = makeClient(ROMM_FILE(), {
   dec: s => { try { return s.startsWith('e:') ? safeStorage.decryptString(Buffer.from(s.slice(2), 'base64')) : Buffer.from(String(s).slice(2), 'base64').toString(); } catch (e) { return ''; } },
 }));
 let rommBusy = false;
-// The page's description of one emulator game, checked: only RetroArch save folders it already knows, only plain file names.
+// The page's description of one emulator game, checked: only RetroArch save / state folders it knows, only plain file names.
+const KINDS = { save: { kind: 'retroarch-save', rx: SAVE_EXT, dir: 'saves' }, state: { kind: 'retroarch-state', rx: STATE_EXT, dir: 'states' } };
+const kindOf = k => k === 'state' ? 'state' : 'save';
 function rommReq(req) {
   if (!req || typeof req !== 'object') return null;
   const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
   const out = { name: str(req.name, 200), system: str(req.system, 40).toLowerCase(), romFile: str(req.romFile, 260), rom: str(req.rom, 1000), saves: [] };
   for (const sv of Array.isArray(req.saves) ? req.saves.slice(0, 10) : []) {
     if (!sv || !isDir(sv.path)) continue;
-    out.saves.push({ path: path.resolve(sv.path), kind: 'retroarch-save', only: (cleanOnly(sv.only) || []).filter(n => SAVE_EXT.test(n)) });
+    const k = sv.kind === 'retroarch-state' ? 'state' : 'save';
+    out.saves.push({ path: path.resolve(sv.path), kind: KINDS[k].kind, k, only: (cleanOnly(sv.only) || []).filter(n => KINDS[k].rx.test(n)) });
   }
   return out;
 }
-// Where a downloaded save goes: the folder its save is in now, else EmuDeck's RetroArch folder beside the ROM's roms\<system>.
-function rommTarget(r) {
-  if (r.saves.length) return r.saves[0].path;
+// Where a downloaded save (or state) goes: the folder it is in now, else EmuDeck's RetroArch folder beside roms\<system>.
+function rommTarget(r, k = 'save') {
+  const have = r.saves.find(x => x.k === k); if (have) return have.path;
   if (!r.rom || !path.isAbsolute(r.rom)) return '';
   const sysDir = path.dirname(path.resolve(r.rom)), romsDir = path.dirname(sysDir);
   if (path.basename(romsDir).toLowerCase() !== 'roms') return '';
-  const d = path.join(path.dirname(romsDir), 'saves', 'retroarch', 'saves');
+  const d = path.join(path.dirname(romsDir), 'saves', 'retroarch', KINDS[k].dir);
   return isDir(d) ? d : '';
 }
-function rommLocal(r) {
+function rommLocal(r, k) {
   const out = [];
   for (const sv of r.saves) for (const n of sv.only) {
-    try { const t = fs.statSync(path.join(sv.path, n)); if (t.isFile()) out.push({ file: n, path: path.join(sv.path, n), bytes: t.size, modified: t.mtime.toISOString() }); } catch (e) {}
+    if (k && sv.k !== k) continue;
+    try { const t = fs.statSync(path.join(sv.path, n)); if (t.isFile()) out.push({ file: n, path: path.join(sv.path, n), bytes: t.size, modified: t.mtime.toISOString(), kind: sv.k }); } catch (e) {}
   }
   return out;
 }
@@ -949,44 +953,61 @@ ipcMain.handle('romm-login', async (_e, url, user, pass) => {
   try { return await romm().login(url, user, pass); } catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('romm-forget', () => { romm().forget(); return true; });
+// Pairing (RomM 5.4+): start -> the page shows the code and opens RomM's approval page -> wait resolves once approved.
+ipcMain.handle('romm-pair-start', async (_e, url) => {
+  if (typeof url !== 'string' || url.length > 300) return { ok: false, error: 'Type the server address.' };
+  try { return await romm().pairStart(url, { name: `SaveCube on ${WIN ? 'Windows' : process.env.SteamDeck === '1' ? 'Steam Deck' : 'Linux'}`,
+                                              platform: WIN ? 'windows' : 'linux', version: app.getVersion() }); }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('romm-pair-wait', async () => { try { return await romm().pairWait(); } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('romm-pair-cancel', () => { romm().pairCancel(); return true; });
+// Opens only the approval page of the server being paired with (it may be plain http on a home network).
+ipcMain.handle('romm-pair-open', (_e, link) => {
+  const base = romm().pairLink();
+  if (!base || typeof link !== 'string' || !link.startsWith(base + '/')) return false;
+  if (OPENLOG) fs.appendFileSync(OPENLOG, 'romm ' + link + '\n'); else shell.openExternal(link);
+  return true;
+});
 ipcMain.handle('romm-status', async (_e, req) => {
   const r = rommReq(req); if (!r) return { ok: false, error: 'Nothing selected.' };
   try {
     const f = await romm().findRom(r);
-    if (f.noPlatform) return { ok: true, rom: null, platform: '', local: rommLocal(r), remote: [], target: rommTarget(r),
-                               error: `No ${f.noPlatform} platform on the server.` };
-    if (!f.rom) return { ok: true, rom: null, platform: f.platform, local: rommLocal(r), remote: [], target: rommTarget(r) };
-    return { ok: true, rom: f.rom, platform: f.platform, local: rommLocal(r), remote: await romm().saves(f.rom.id), target: rommTarget(r) };
+    const base = { ok: true, local: rommLocal(r), remote: [], target: rommTarget(r, 'save'), stateTarget: rommTarget(r, 'state') };
+    if (f.noPlatform) return { ...base, rom: null, platform: '', error: `No ${f.noPlatform} platform on the server.` };
+    if (!f.rom) return { ...base, rom: null, platform: f.platform };
+    const [sv, st] = await Promise.all([romm().saves(f.rom.id), romm().states(f.rom.id).catch(() => [])]);   // states: newer servers
+    return { ...base, rom: f.rom, platform: f.platform, remote: [...sv.map(x => ({ ...x, kind: 'save' })), ...st.map(x => ({ ...x, kind: 'state' }))] };
   } catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('romm-upload', async (_e, req, romId) => {
-  const r = rommReq(req); if (!r || !(+romId > 0)) return { ok: false, error: 'Nothing to send.' };
+ipcMain.handle('romm-upload', async (_e, req, romId, kind) => {
+  const r = rommReq(req), k = kindOf(kind); if (!r || !(+romId > 0)) return { ok: false, error: 'Nothing to send.' };
   if (rommBusy) return { ok: false, error: 'RomM is busy with another save.' };
-  const files = rommLocal(r); if (!files.length) return { ok: false, error: 'There is no save here to send.' };
+  const files = rommLocal(r, k); if (!files.length) return { ok: false, error: `There is no ${k} here to send.` };
   rommBusy = true;
-  try { for (const f of files) await romm().upload(+romId, f.path, f.file); return { ok: true, files: files.length }; }
+  try { for (const f of files) await romm().upload(+romId, f.path, f.file, k); return { ok: true, files: files.length }; }
   catch (e) { return { ok: false, error: e.message }; }
   finally { rommBusy = false; }
 });
-ipcMain.handle('romm-download', async (_e, req, romId, saveId, root) => {
-  const r = rommReq(req); if (!r || !(+romId > 0) || !(+saveId > 0)) return { ok: false, error: 'Nothing to get.' };
+ipcMain.handle('romm-download', async (_e, req, romId, saveId, root, kind) => {
+  const r = rommReq(req), k = kindOf(kind), K = KINDS[k]; if (!r || !(+romId > 0) || !(+saveId > 0)) return { ok: false, error: 'Nothing to get.' };
   if (typeof root !== 'string' || !path.isAbsolute(root)) return { ok: false, error: 'The backup folder must be a full path.' };
   if (rommBusy || backupBusy) return { ok: false, error: 'Another copy is running; try again in a moment.' };
-  const target = rommTarget(r);
-  if (!target) return { ok: false, error: "No save folder is known for this ROM yet. Play it once so the emulator makes one, then rescan." };
+  const target = rommTarget(r, k);
+  if (!target) return { ok: false, error: `No ${k} folder is known for this ROM yet. Play it once so the emulator makes one, then rescan.` };
   const why = restoreTargetOk(target, path.resolve(root)); if (why) return { ok: false, error: `Won't write into ${target}: ${why}.` };
   rommBusy = backupBusy = true;
   try {
-    const sv = (await romm().saves(+romId)).find(x => +x.id === +saveId);
-    if (!sv) return { ok: false, error: 'That save is no longer on the server.' };
-    const ext = (String(sv.file).match(SAVE_EXT) || [''])[0].toLowerCase();
-    if (!ext) return { ok: false, error: `${sv.file} isn't a RetroArch save file (.srm / .sav / .rtc).` };
+    const sv = (await (k === 'state' ? romm().states(+romId) : romm().saves(+romId))).find(x => +x.id === +saveId);
+    if (!sv) return { ok: false, error: `That ${k} is no longer on the server.` };
+    const ext = (String(sv.file).match(K.rx) || [''])[0].toLowerCase();
+    if (!ext) return { ok: false, error: k === 'state' ? `${sv.file} isn't a RetroArch save state (.state, .state1, ...).` : `${sv.file} isn't a RetroArch save file (.srm / .sav / .rtc).` };
     if (!r.romFile || /[\\/:*?"<>|\x00-\x1f]/.test(r.romFile)) return { ok: false, error: "Can't tell this ROM's file name." };
     const name = r.romFile + ext;                              // RetroArch finds the save by the ROM's file name
     const data = await romm().download(sv);
     let safety = '';
     if (fs.existsSync(path.join(target, name))) {             // back up what's here first; stop if it can't be read
-      const [safe] = await runJobs(path.resolve(root), [{ name: r.name, source: 'emu', saves: [{ path: target, kind: 'retroarch-save', only: [name] }] }], 'before RomM', { files: 0, bytes: 0 }, () => {});
+      const [safe] = await runJobs(path.resolve(root), [{ name: r.name, source: 'emu', saves: [{ path: target, kind: K.kind, only: [name] }] }], 'before RomM', { files: 0, bytes: 0 }, () => {});
       if (safe.errors) return { ok: false, error: 'Nothing was changed: the save here could not be read for the safety copy. Close the emulator and try again.' };
       safety = safe.dir;
     }

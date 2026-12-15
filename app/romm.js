@@ -1,6 +1,7 @@
 // RomM client: a self-hosted ROM library that keeps saves per ROM (https://github.com/rommapp/romm).
 // Only main.js uses this. The server address, user name and token stay in the main process; the page never sees the token.
-// Sign-in trades the password for a long-lived client token where the server has them (4.8+), else keeps a refresh token.
+// Sign-in: RomM 5.4+ pairs by approval in RomM's own page (no password here); older servers take the password, which
+// is traded for a long-lived client token where the server has them (4.8+), else keeps a refresh token.
 // The password itself is never stored.
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +14,7 @@ const ALIAS = { megadrive: ['genesis'], genesis: ['genesis'], sfc: ['sfam', 'sne
   ngpc: ['neo-geo-pocket-color'], wonderswancolor: ['wonderswan-color'], pcengine: ['tg16'], tg16: ['tg16'], psx: ['psx', 'ps'],
   megacd: ['segacd'], famicom: ['famicom', 'nes'], mame: ['mame', 'arcade'], fbneo: ['fbneo', 'arcade'] };
 const SAVE_EXT = /\.(srm|sav|rtc)$/i;
+const STATE_EXT = /\.state(\d+|\.auto)?$/i;   // RetroArch: <rom>.state, .state1..9, .state.auto
 
 function makeClient(file, crypt) {
   let cfg = load();
@@ -27,7 +29,7 @@ function makeClient(file, crypt) {
     } catch (e) { return {}; }
   }
   function save() {
-    const out = { url: cfg.url, user: cfg.user, mode: cfg.mode, version: cfg.version };
+    const out = { url: cfg.url, user: cfg.user, mode: cfg.mode, version: cfg.version, device: cfg.device };
     if (cfg.token) out.secret = crypt.enc(cfg.token);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(out, null, 1));
@@ -81,8 +83,63 @@ function makeClient(file, crypt) {
     return { ok: true, version, mode };
   }
 
+  // Pairing (RomM 5.4+): the server gives a short code; the user approves it in RomM's web page; we poll for the token.
+  let pair = null;
+  const verNum = v => { const m = String(v || '').match(/^(\d+)\.(\d+)/); return m ? +m[1] * 1000 + +m[2] : 0; };
+  async function pairStart(url, info) {
+    url = String(url || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s/]+/i.test(url)) return { ok: false, error: 'The server address starts with http:// or https://' };
+    let version = '';
+    try {
+      const hb = await call(url, '/api/heartbeat', { timeout: 15000 });
+      const j = hb.ok ? await hb.json().catch(() => null) : null;
+      if (!j || !j.SYSTEM) return { ok: false, error: "That address doesn't look like a RomM server." };
+      version = String(j.SYSTEM.VERSION || '');
+    } catch (e) { return { ok: false, error: e.message }; }
+    if (verNum(version) && verNum(version) < 5004) return { ok: false, old: true, version, error: `RomM ${version} can't approve apps yet (5.4 can). Sign in with your password instead.` };
+    if (!cfg.device) { cfg.device = require('crypto').randomUUID(); }
+    let res;
+    try { res = await call(url, '/api/auth/device/init', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_device_identifier: cfg.device, name: info.name, client: 'savecube', platform: info.platform, client_version: info.version, requested_scopes: SCOPES }) }); }
+    catch (e) { return { ok: false, error: e.message }; }
+    if (res.status === 404 || res.status === 405) return { ok: false, old: true, version, error: "This RomM can't approve apps yet. Sign in with your password instead." };
+    if (res.status === 429) return { ok: false, error: 'RomM says too many tries; wait a minute.' };
+    if (!res.ok) return { ok: false, error: `RomM answered ${res.status}: ${await detail(res)}` };
+    const j = await res.json();
+    pair = { url, version, code: j.device_code, until: Date.now() + (j.expires_in || 600) * 1000, every: Math.max(2, j.interval || 5) * 1000, stop: false };
+    return { ok: true, version, userCode: j.user_code, link: url + (j.verification_path_complete || '/pair/device?user_code=' + encodeURIComponent(j.user_code)), expiresIn: j.expires_in || 600 };
+  }
+  async function pairWait() {
+    const p = pair; if (!p) return { ok: false, error: 'No sign-in is waiting.' };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    while (!p.stop && Date.now() < p.until) {
+      await sleep(p.every);
+      if (p.stop) break;
+      let res;
+      try { res = await call(p.url, '/api/auth/device/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device_code: p.code }) }); }
+      catch (e) { continue; }                      // a dropped request: try again on the next tick
+      if (res.ok) {
+        const j = await res.json();
+        if (!j.access_token) return { ok: false, error: 'RomM approved, but sent no token.' };
+        cfg = { url: p.url, user: '', mode: 'client', version: p.version, device: cfg.device, token: j.access_token };
+        access = null; cache.clear(); save(); pair = null;
+        return { ok: true, version: p.version };
+      }
+      const d = await detail(res);
+      if (d === 'slow_down') { p.every += 5000; continue; }
+      if (d === 'authorization_pending' || res.status === 429) continue;
+      pair = null;
+      if (d === 'access_denied') return { ok: false, error: 'The sign-in was turned down in RomM.' };
+      return { ok: false, error: 'The code ran out. Start the sign-in again.' };
+    }
+    if (pair === p) pair = null;
+    return { ok: false, error: p.stop ? 'Cancelled.' : 'The code ran out. Start the sign-in again.', cancelled: p.stop };
+  }
+  function pairCancel() { if (pair) pair.stop = true; }
+  const pairLink = () => pair ? pair.url : '';
+
   function forget() {
-    cfg = { url: cfg.url, user: cfg.user }; access = null; cache.clear();
+    cfg = { url: cfg.url, user: cfg.user, device: cfg.device }; access = null; cache.clear();
     try { save(); } catch (e) {}
   }
 
@@ -143,17 +200,20 @@ function makeClient(file, crypt) {
   const saves = async romId => (await json(`/api/saves?rom_id=${+romId}`)).filter(s => s && +s.rom_id === +romId)
     .map(s => ({ id: s.id, file: s.file_name, bytes: s.file_size_bytes || 0, updated: s.updated_at || s.created_at, emulator: s.emulator || '', download: s.download_path || '', hash: s.content_hash || '' }));
 
-  async function upload(romId, filePath, name) {
-    const fd = new FormData();
-    fd.append('saveFile', new Blob([await fs.promises.readFile(filePath)]), name);
-    return json(`/api/saves?rom_id=${+romId}&emulator=retroarch`, { method: 'POST', body: fd, timeout: 120000 });
+  const states = async romId => (await json(`/api/states?rom_id=${+romId}`)).filter(s => s && +s.rom_id === +romId)
+    .map(s => ({ id: s.id, file: s.file_name, bytes: s.file_size_bytes || 0, updated: s.updated_at || s.created_at, emulator: s.emulator || '', download: s.download_path || '', state: true }));
+  // kind 'state' goes to /api/states (field stateFile), anything else to /api/saves (field saveFile)
+  async function upload(romId, filePath, name, kind) {
+    const st = kind === 'state', fd = new FormData();
+    fd.append(st ? 'stateFile' : 'saveFile', new Blob([await fs.promises.readFile(filePath)]), name);
+    return json(`/api/${st ? 'states' : 'saves'}?rom_id=${+romId}&emulator=retroarch`, { method: 'POST', body: fd, timeout: 120000 });
   }
   async function download(save) {
-    const p = save.download && save.download.startsWith('/') ? save.download : `/api/saves/${+save.id}/content`;
+    const p = save.download && save.download.startsWith('/') ? save.download : `/api/${save.state ? 'states' : 'saves'}/${+save.id}/content`;
     return Buffer.from(await (await api(p, { timeout: 120000 })).arrayBuffer());
   }
 
-  return { state, login, forget, findRom, saves, upload, download };
+  return { state, login, forget, findRom, saves, states, upload, download, pairStart, pairWait, pairCancel, pairLink };
 }
 
-module.exports = { makeClient, SAVE_EXT };
+module.exports = { makeClient, SAVE_EXT, STATE_EXT };

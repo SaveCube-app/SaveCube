@@ -1,6 +1,6 @@
 {
   "name": "savecube",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "SaveCube: a memory-card style browser for PC game saves",
   "main": "main.js",
   "private": true,

@@ -36,8 +36,12 @@ contextBridge.exposeInMainWorld('savecubeApp', {
   rommLogin: (url, user, pass) => ipcRenderer.invoke('romm-login', url, user, pass),   // -> {ok, version, error}
   rommForget: () => ipcRenderer.invoke('romm-forget'),
   rommStatus: req => ipcRenderer.invoke('romm-status', req),              // emulator game -> {ok, rom, platform, remote, local, target}
-  rommUpload: (req, romId) => ipcRenderer.invoke('romm-upload', req, romId),               // send the save here
-  rommDownload: (req, romId, saveId, root) => ipcRenderer.invoke('romm-download', req, romId, saveId, root),   // backup, then write
+  rommUpload: (req, romId, kind) => ipcRenderer.invoke('romm-upload', req, romId, kind),   // send the save (or states, kind 'state') here
+  rommDownload: (req, romId, id, root, kind) => ipcRenderer.invoke('romm-download', req, romId, id, root, kind),   // backup, then write
+  rommPairStart: url => ipcRenderer.invoke('romm-pair-start', url),       // RomM 5.4+: -> {ok, userCode, link} or {old: true}
+  rommPairWait: () => ipcRenderer.invoke('romm-pair-wait'),               // resolves once approved in RomM (or denied / expired)
+  rommPairCancel: () => ipcRenderer.invoke('romm-pair-cancel'),
+  rommPairOpen: link => ipcRenderer.invoke('romm-pair-open', link),       // opens RomM's approval page
   onLibraryUpdate: cb => { ipcRenderer.removeAllListeners('library-update');                 // live loading:
                            ipcRenderer.on('library-update', (_e, u) => cb(u)); },           // {games, replace?, scanned?, art?}
   onRescanProgress: cb => { ipcRenderer.removeAllListeners('rescan-progress');
