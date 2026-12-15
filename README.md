@@ -8,29 +8,36 @@ delete them. Works with a keyboard, a mouse or a gamepad.
 
 ## What it does
 
-- **Finds your games and their saves.** Steam, Epic, GOG, Xbox / Microsoft Store, EA, Ubisoft and standalone
-  installs. Save locations come from the community [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest)
-  first, then from a scored search of the usual save folders.
-- **Emulators.** ROMs in an EmuDeck-style `Emulation\roms\<system>` folder, matched to their RetroArch saves
-  and states.
-- **Synced folders get their own tab.** Saves that live under OneDrive, Dropbox, Google Drive or iCloud (or any
-  folder you add) are shown apart from local ones.
-- **Backup and restore.** A backup is a plain dated copy of the save folders with a small JSON file saying
-  where each came from. Restore first backs up what is there now, so it can be undone.
-- **Delete, safely.** Delete needs a two-second hold, makes a backup first, and sends files to the Recycle Bin.
-- **Move.** Move a save folder to another drive or into a synced folder; a link is left behind so the game
-  still finds it. Move back undoes it.
-- **Box art.** Steam's own cached covers and the game's exe icon out of the box; optional square art from
+- Finds games from Steam, Epic, GOG, Xbox / Microsoft Store, EA, Ubisoft and standalone installs, along with
+  their saves. Save locations come from the community
+  [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) first, then from a scored search of the
+  usual save folders.
+- Finds emulator ROMs in an EmuDeck-style `Emulation\roms\<system>` folder and matches them to their RetroArch
+  saves and states.
+- Shows saves that live under OneDrive, Dropbox, Google Drive or iCloud (or any folder you add) in their own
+  tab, apart from local ones.
+- Backs up and restores. A backup is a plain dated copy of the save folders with a small JSON file saying where
+  each came from. Restore first backs up what is there now, so it can be undone.
+- Deletes carefully: a delete needs a two-second hold, makes a backup first, and sends files to the Recycle Bin.
+- Moves a save folder to another drive or into a synced folder, leaving a link behind so the game still finds
+  it. Move back undoes it.
+- Shows box art: Steam's own cached covers and the game's exe icon out of the box, optional square art from
   [SteamGridDB](https://www.steamgriddb.com) with your own free API key, and a picker for choosing between
   alternatives.
-- **Live rescans.** Boxes appear and update as the scan finds them.
+
+## Download
+
+Get the zip for Windows from the [Releases](../../releases) page, unzip it anywhere and run `SaveCube.exe`.
+Nothing is installed. The first start scans for games and saves, which takes about a minute.
 
 ## Requirements
+
+The download needs only Windows 10 or 11. To run from source:
 
 - Windows 10 or 11 (the scanners are Windows PowerShell 5.1 scripts, which ship with Windows)
 - [Node.js](https://nodejs.org) 20 or newer, to run or package the app
 
-## Run it
+## Run it from source
 
 ```powershell
 cd app
