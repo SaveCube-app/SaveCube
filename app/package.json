@@ -1,6 +1,6 @@
 {
   "name": "savecube",
-  "version": "0.23.0",
+  "version": "1.0.0",
   "description": "SaveCube: a memory-card style browser for PC game saves",
   "main": "main.js",
   "private": true,
@@ -48,6 +48,14 @@
           "music.ogg",
           "sfx/*.ogg",
           "sfx/savecube_shots.js"
+        ]
+      },
+      {
+        "from": "../release-docs",
+        "to": ".",
+        "filter": [
+          "LICENSE",
+          "THIRD-PARTY-NOTICES.md"
         ]
       }
     ]
