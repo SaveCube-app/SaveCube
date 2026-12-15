@@ -6,6 +6,9 @@ Every game with a save shows up as a little 3D box on a grid, with its box art o
 where its saves live, how big they are and when they were last written, then open, back up, restore, move or
 delete them. Works with a keyboard, a mouse or a gamepad.
 
+## AI Disclosure
+This bad boy was fully slopped up in Claude Code. Do with that what you will.
+
 ## What it does
 
 - On Windows it finds games from Steam, Epic, GOG, Xbox / Microsoft Store, EA, Ubisoft and standalone installs, with
