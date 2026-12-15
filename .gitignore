@@ -1,0 +1,11 @@
+# scans, art and built pages are per-machine
+data/
+data-*/
+savecube-live*.html
+ludusavi-manifest.yaml
+sgdb.key
+*.log
+
+# app
+node_modules/
+dist/
