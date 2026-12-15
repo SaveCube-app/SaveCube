@@ -21,7 +21,7 @@ This bad boy was fully slopped up in Claude Code. Do with that what you will.
   installed through Heroic (Epic, GOG). Saves of Windows games are looked up inside each game's Proton prefix.
 - Finds emulator ROMs in an EmuDeck-style `Emulation/roms/<system>` folder and matches them to their RetroArch
   saves and states.
-- Sends emulator saves to a [RomM](https://github.com/rommapp/romm) server and gets them back (see below).
+- Sends emulator saves and states to a [RomM](https://github.com/rommapp/romm) server and gets them back (see below).
 - Shows saves that live under OneDrive, Dropbox, Google Drive or iCloud (or any folder you add) in their own
   tab, apart from local ones.
 - Backs up and restores. A backup is a plain dated copy of the save folders with a small JSON file saying where
@@ -35,9 +35,10 @@ This bad boy was fully slopped up in Claude Code. Do with that what you will.
 
 ## RomM
 
-If you run a [RomM](https://github.com/rommapp/romm) server, sign in under Options > RomM. Then press C on an
-emulator game to send its save to the server or get one back. SaveCube keeps a token, not your password, and
-backs up the local save before replacing it. The ROM needs to be in RomM already, and save states don't sync yet.
+If you run a [RomM](https://github.com/rommapp/romm) server, sign in under Options > RomM. On RomM 5.4 or newer you
+just approve SaveCube in RomM's own page; older servers take your password once. Then press C on an emulator game
+to send its saves and save states to the server or get them back. SaveCube backs up what's on your machine before
+replacing anything. The ROM needs to be in RomM already.
 
 ## Download
 
