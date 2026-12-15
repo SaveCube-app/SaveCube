@@ -1,0 +1,55 @@
+{
+  "name": "savecube",
+  "version": "0.23.0",
+  "description": "SaveCube: a memory-card style browser for PC game saves",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win dir"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "SaveCube",
+  "license": "MIT",
+  "build": {
+    "appId": "local.savecube",
+    "productName": "SaveCube",
+    "executableName": "SaveCube",
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "devices.js",
+      "icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": "dir",
+      "icon": "icon.ico"
+    },
+    "npmRebuild": false,
+    "extraResources": [
+      {
+        "from": "..",
+        "to": ".",
+        "filter": [
+          "savecube-mockup.html",
+          "build-inline.ps1",
+          "scan-games.ps1",
+          "scrape-art.ps1",
+          "scan-emu.py",
+          "three.min.js",
+          "music.ogg",
+          "sfx/*.ogg",
+          "sfx/savecube_shots.js"
+        ]
+      }
+    ]
+  }
+}
