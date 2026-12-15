@@ -648,7 +648,7 @@ body.tiny .rcloud.sm{display:none}
     <div class="ob-help web-only">A page opened from disk can't start File Explorer itself, so the path is copied for you:
       press <kbd>Win</kbd>+<kbd>E</kbd>, then <kbd>Ctrl</kbd>+<kbd>L</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd>, <kbd>Enter</kbd>.
       The SaveCube app opens folders directly.</div>
-    <div class="ob-help app-only">Opens the folder in File Explorer. <kbd>C</kbd> copies its path instead.</div>
+    <div class="ob-help app-only">Opens the folder in <span class="w-fm">File Explorer</span>. <kbd>C</kbd> copies its path instead.</div>
     <div class="ob-keys" id="obKeys"></div>
   </div>
 </div>
@@ -846,10 +846,10 @@ function buildDemo(){
 }
 
 /* synced (non-local) folders: a save under one of these lives in that provider's tab */
-const REMOTE_RX=/\\(OneDrive(?: - [^\\]+)?|Dropbox|Google Drive|My Drive|iCloudDrive|iCloud Drive)\\/i;
+const REMOTE_RX=/[\\/](OneDrive(?: - [^\\/]+)?|Dropbox|Google Drive|My Drive|iCloudDrive|iCloud Drive)[\\/]/i;
 function remoteOf(path){
   const lp=(path||'').toLowerCase();
-  for(let i=0;i<syncCustom.length;i++){ const r=syncCustom[i].path.toLowerCase(); if(lp===r || lp.startsWith(r+'\\')) return 'sync'+i; }
+  for(let i=0;i<syncCustom.length;i++){ const r=syncCustom[i].path.toLowerCase(); if(lp===r || lp.startsWith(r+'\\') || lp.startsWith(r+'/')) return 'sync'+i; }
   const m=REMOTE_RX.exec(path||''); if(!m) return null;
   const n=m[1].toLowerCase();
   const k=n.startsWith('onedrive')?'onedrive' : n.startsWith('dropbox')?'dropbox' : n.startsWith('icloud')?'icloud' : 'gdrive';
@@ -1027,6 +1027,8 @@ const ZOOMS=[
 const grid=document.getElementById('grid'), main=document.getElementById('main');
 let view=[];
 const APP = window.savecubeApp || null;          // the Electron shell's bridge (app\preload.js); null in a browser
+const ON_LINUX = !!(APP && APP.platform==='linux');
+const FMS = ON_LINUX ? 'Files' : 'Explorer', BIN = ON_LINUX ? 'Trash' : 'Recycle Bin';   // what this system calls them
 if(APP) document.body.classList.add('app');
 // Dialog state lives up here because detail() and refreshGlyphs() read it from the first render (logic is in the backup section below).
 let delTargets=[], delPhase='', detailOf=null;
@@ -1299,8 +1301,9 @@ function fitCell(n){
   return lo;
 }
 function applyZoom(quiet, noMorph){
-  // top bar, detail panel and hints scale with the window too
-  const ch=Math.max(1, Math.min(3, Math.min(innerWidth/1600, innerHeight/900)));
+  // top bar, detail panel and hints scale with the window too (laid out for 1600x900; a smaller window such as a
+  // Steam Deck's 1280x800 shrinks them a little rather than letting the banner take half the screen)
+  const ch=Math.max(.8, Math.min(3, Math.min(innerWidth/1600, innerHeight/900)));
   for(const el of document.querySelectorAll('header, footer, .ob-card, #toast, #empty')) el.style.zoom=ch.toFixed(3);
   // WebGL: remember where the selected box sits on screen, so the zoom keeps it there
   const anc = GL && !noMorph ? grid.children[sel] : null;
@@ -1738,7 +1741,7 @@ function refreshGlyphs(){
   markHint();
   bkKeys(); rsKeys(); vwKeys(); mvKeys(); rcKeys();
   document.getElementById('obKeys').innerHTML = APP
-    ? `${glyph('pick')}choose &nbsp; ${glyph('copy')}open in Explorer &nbsp; ${pad?'':glyphKey('C')+'copy path &nbsp; '}${glyph('close')}close`
+    ? `${glyph('pick')}choose &nbsp; ${glyph('copy')}open in ${FMS} &nbsp; ${pad?'':glyphKey('C')+'copy path &nbsp; '}${glyph('close')}close`
     : `${glyph('pick')}pick folder &nbsp; ${glyph('copy')}copy again &nbsp; ${glyph('close')}close`;
   document.getElementById('addKeys').innerHTML = (pad ? '' : `${glyphKey('enter')}add &nbsp; `) + `${glyph('close')}close`;
   document.getElementById('optKeys').innerHTML = pad
@@ -1905,7 +1908,7 @@ function addGo(){
   const path=document.getElementById('addPath').value.trim().replace(/^"(.*)"$/,'$1').replace(/[\\/]+$/,'');
   const st=document.getElementById('addState');
   if(!name){ st.textContent='Pick or type a game name.'; return; }
-  if(!/^([A-Za-z]:\\|\\\\)/.test(path)){ st.textContent='Paste a full folder path, like C:\\Users\\you\\Saved Games\\Game.'; return; }
+  if(!/^([A-Za-z]:\\|\\\\|\/)/.test(path)){ st.textContent='Paste a full folder path, like '+(ON_LINUX ? '/home/deck/Games/Game/saves' : 'C:\\Users\\you\\Saved Games\\Game')+'.'; return; }
   const L=manualList();
   if(L.some(m=>m.name.toLowerCase()===name.toLowerCase() && m.path.toLowerCase()===path.toLowerCase())){ st.textContent='Already added.'; return; }
   L.push({name, path}); manualSave(L);
@@ -1971,8 +1974,8 @@ function optList(){
         if(!r.ok){ optNote='Nothing is backed up there yet.'; optRender(); } })});
       choice('bkKeep', 'Keep per game', BK_KEEPS, ['every backup','newest 3','newest 5','newest 10','newest 20'],
              ()=>parseInt(store.get('bkKeep','0'),10)||0, v=>{ store.set('bkKeep', String(v)); },
-             {sub:'older ones go to the Recycle Bin after each backup'});
-      if(parseInt(store.get('bkKeep','0'),10)) row({id:'bkprune', label:'Tidy old backups now', kind:'button', act:()=>bkPrune(false).then(n=>{ optNote = n ? `${n} old backup${n>1?'s':''} went to the Recycle Bin.` : 'Nothing to tidy.'; optRender(); })});
+             {sub:'older ones go to the '+BIN+' after each backup'});
+      if(parseInt(store.get('bkKeep','0'),10)) row({id:'bkprune', label:'Tidy old backups now', kind:'button', act:()=>bkPrune(false).then(n=>{ optNote = n ? `${n} old backup${n>1?'s':''} went to the ${BIN}.` : 'Nothing to tidy.'; optRender(); })});
       if(store.get('backupDir','')) row({id:'bkdefault', label:'Use the default backup folder', sub:bkRootDir, mono:true, kind:'button', act:()=>{
         store.set('backupDir', ''); bkRefresh(); optNote='Backups go to '+bkRootDir; }});
     }
@@ -2110,7 +2113,7 @@ function optKey(e){
 function syncAdd(){
   const name=optInputs.newName.trim(), path=optInputs.newPath.trim().replace(/^"(.*)"$/,'$1').replace(/[\\/]+$/,'');
   if(!name){ optNote='Give the folder a name first.'; optFocus('newName'); return; }
-  if(!/^([A-Za-z]:\\|\\\\)/.test(path)){ optNote='Paste a full folder path, like D:\\Sync.'; optFocus('newPath'); return; }
+  if(!/^([A-Za-z]:\\|\\\\|\/)/.test(path)){ optNote='Paste a full folder path, like '+(ON_LINUX ? '/home/deck/Sync' : 'D:\\Sync')+'.'; optFocus('newPath'); return; }
   if(syncCustom.some(c=>c.path.toLowerCase()===path.toLowerCase())){ optNote='That folder is already in the list.'; optRender(); return; }
   syncCustom.push({name, path}); saveSync(); optReload=true;
   optInputs.newName=optInputs.newPath='';
@@ -2351,7 +2354,7 @@ function linkSrc(d){ const L=d.saves.filter(s=>s.link); if(!L.length) return nul
 
 // ---- view
 const vwbox=$id('vwbox');
-function vwKeys(){ const el=document.getElementById('vwKeys'); if(el) el.innerHTML = `${glyph('pick')}scroll &nbsp; ${glyph('copy')}open in Explorer &nbsp; ${glyph('close')}close`; }
+function vwKeys(){ const el=document.getElementById('vwKeys'); if(el) el.innerHTML = `${glyph('pick')}scroll &nbsp; ${glyph('copy')}open in ${FMS} &nbsp; ${glyph('close')}close`; }
 function vwOpen(){
   if(devBlock()) return;
   if(!APP){ toast('VIEW NEEDS THE APP', 1800); blip(300,.08); return; }
@@ -2646,7 +2649,7 @@ function mvRender(){
   } else if(mvPhase==='confirm'){
     const back=mvRow.kind==='back', items = back ? mvLinked() : mvLoose();
     L.innerHTML = items.map(({g,s})=>`<div class="ob-row"><span class="ob-kind">${esc(mvJobs.length>1 ? g.name : s.kind)}</span><span class="ob-path" title="${esc(back ? s.link : s.path)}">${esc(back ? s.link : s.path)}</span></div>`).join('');
-    W.innerHTML = back ? 'The saves are copied back to the game\'s own folder, the link is removed, and the moved copy goes to the Recycle Bin.'
+    W.innerHTML = back ? 'The saves are copied back to the game\'s own folder, the link is removed, and the moved copy goes to the '+BIN+'.'
                        : `Into <span class="mono">${esc(mvRow.dest)}\\${esc(mvJobs.length>1 ? '<game>' : mvJobs[0].name)}</span><br>A backup goes to the backup folder first (<b>before move</b>). If anything can't be copied, nothing changes.` +
                          (mvLoose().some(x=>x.s.kind==='steam-cloud') ? ' <span class="bk-warn">Steam Cloud saves keep syncing with Steam through the link.</span>' : '');
   }
@@ -2805,7 +2808,7 @@ function obRender(){
   document.getElementById('obList').innerHTML = obRows.map((r,i)=>`
     <div class="ob-row${i===obSel?' on':''}" data-i="${i}">
       <span class="ob-kind">${esc(r.kind)}</span><span class="ob-path">${esc(r.all ? r.label : r.path)}</span>
-      ${r.all ? '' : `<a class="ob-link" href="file:///${esc(r.path.replace(/\\/g,'/'))}" target="_blank" title="list the files in a browser tab">browse</a>`}
+      ${r.all ? '' : `<a class="ob-link" href="file:///${esc(r.path.replace(/\\/g,'/').replace(/^\//,''))}" target="_blank" title="list the files in a browser tab">browse</a>`}
     </div>`).join('');
 }
 function obCopy(){
@@ -2904,12 +2907,12 @@ function delOpen(){
   document.getElementById('delTitle').textContent = multi ? `${ts.length} marked game${ts.length>1?'s':''}` : ts[0].name;
   document.getElementById('delWarn').innerHTML =
     `This removes <b>${sv.length} save folder${sv.length>1?'s':''}</b>` + (multi ? ` from <b>${ts.length} game${ts.length>1?'s':''}</b>` : '') +
-    ` (<b>${files} files, ${fmtBytes(bytes)}</b>).` + (APP ? ' You can get it back from the Recycle Bin or by restoring the backup.' : ' There is no undo unless you made a backup first.');
+    ` (<b>${files} files, ${fmtBytes(bytes)}</b>).` + (APP ? ' You can get it back from the '+BIN+' or by restoring the backup.' : ' There is no undo unless you made a backup first.');
   document.getElementById('delList').innerHTML = sv.map(({g,s})=>`
     <div class="ob-row"><span class="ob-kind">${esc(multi ? g.name : s.kind)}</span><span class="ob-path">${esc(s.path)}</span></div>`).join('');
   delTargets=ts; delPhase='hold';
   const notes=[];
-  if(APP) notes.push(`<div class="del-note">First a backup goes to the backup folder (<b>before delete</b>), then the folders go to the <b>Recycle Bin</b>. Close the game first.</div>`);
+  if(APP) notes.push(`<div class="del-note">First a backup goes to the backup folder (<b>before delete</b>), then the folders go to the <b>${BIN}</b>. Close the game first.</div>`);
   else notes.push(`<div class="del-note hot">Deleting needs the SaveCube app. Nothing is deleted from here.</div>`);
   if(sv.some(x=>x.s.kind==='steam-cloud')) notes.push(`<div class="del-note hot">Steam Cloud keeps its own copy: Steam may download the save again, or delete the cloud copy too, next time the game runs.</div>`);
   const synced=[...new Set(ts.filter(g=>g.remote).map(g=>srcName(g.remote)))];
@@ -2944,7 +2947,7 @@ function delShow(html){
 }
 function delRun(){
   delPhase='running'; blip(180,.25,'sawtooth');
-  delShow('Backing up, then moving to the Recycle Bin…');
+  delShow('Backing up, then moving to the '+BIN+'…');
   document.getElementById('delKeys').innerHTML='working…';
   const jobs=delTargets.map(g=>({name:g.name, source:g.src, saves:g.saves.map(s=>({path:s.path, kind:s.kind, only:s.only}))}));
   APP.deleteRun(bkDir(), jobs).then(r=>{
@@ -2953,7 +2956,7 @@ function delRun(){
     else {
       const n=r.deleted.length, f=r.failed.length, m=r.missing.length;
       dropSaves(new Set([...r.deleted, ...r.missing].map(p=>p.toLowerCase())));
-      delShow((n ? `Moved <b>${n} save${n>1?'s':''}</b> to the Recycle Bin. A backup is in the backup folder ("before delete").` : 'Nothing was deleted.') +
+      delShow((n ? `Moved <b>${n} save${n>1?'s':''}</b> to the ${BIN}. A backup is in the backup folder ("before delete").` : 'Nothing was deleted.') +
         (f ? ` <b>${f}</b> couldn't be moved: ${esc(r.failed[0].error)}` : '') + (m ? ` ${m} folder${m>1?'s were':' was'} already gone.` : ''));
       toast(n ? 'DELETED · IN THE RECYCLE BIN' : 'NOTHING DELETED', 1600); blip(n?620:300,.14,'triangle');
       bkRefresh(); bkPrune();
@@ -3732,6 +3735,7 @@ let GL=null;
 try{ GL=makeGL(); }catch(e){ console.warn('WebGL grid off:', e); GL=null; }
 
 for(const el of document.querySelectorAll('[data-ic]')) el.innerHTML=icon(el.dataset.ic);
+if(ON_LINUX){ for(const el of document.querySelectorAll('.w-fm')) el.textContent='the file manager'; document.getElementById('addPath').placeholder='/home/deck/Games/Some Game/saves'; }
 // closing a dialog: it hides at once, and a copy of its card fades out where it was
 const boxWatch=new MutationObserver(ms=>{
   for(const m of ms){
