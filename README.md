@@ -2,6 +2,8 @@
 
 A memory-card style browser for the game saves on a Windows PC or a Steam Deck (Linux).
 
+![SaveCube showing a library: 357 games, with the selected game's details and actions along the bottom](savecube.png)
+
 Every game with a save shows up as a little 3D box on a grid, with its box art on the front. Pick one to see
 where its saves live, how big they are and when they were last written, then open, back up, restore, move or
 delete them. Works with a keyboard, a mouse or a gamepad.
