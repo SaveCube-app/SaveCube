@@ -680,6 +680,18 @@ body.tiny .rcloud.sm{display:none}
   </div>
 </div>
 
+<!-- RomM dialog: send an emulator save to a RomM server, or get the server's copy; app only -->
+<div id="rxbox" class="openbox" hidden>
+  <div class="ob-card">
+    <div class="ob-head"><span class="oh"><span data-ic="romm"></span>ROMM</span> <b id="rxClose" title="close (Esc / B)">✕</b></div>
+    <div class="ob-title" id="rxTitle"></div>
+    <div class="ob-list" id="rxList"></div>
+    <div class="rs-warn" id="rxWarn"></div>
+    <div class="ob-state" id="rxState"></div>
+    <div class="ob-keys" id="rxKeys"></div>
+  </div>
+</div>
+
 <!-- view dialog: the files in the selected game's save folders; app only -->
 <div id="vwbox" class="openbox" hidden>
   <div class="ob-card">
@@ -955,7 +967,7 @@ function fromScan(lib){
       // emulator ROMs (source 'emu'): system + emulator under "source", the ROM file in the details
       device: g.device||null, deviceName: g.deviceName||null,     // lives on another device (view-only here)
       emu: (g.source==='emu' || g.device) ? [g.systemName||'save without its ROM', g.emulator].filter(Boolean).join(' · ') : null,
-      system: g.system||null, rom: g.rom||null,
+      system: g.system||null, rom: g.rom||null, romFile: g.romFile||null,
       path: saves.length ? saves[0].path : (g.installDir||'')
     });
   };
@@ -1074,11 +1086,12 @@ const IC={
   grid:   '<rect class="f" x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect class="f" x="13" y="13" width="7" height="7" rx="1.5"/>',
   library:'<path d="M19.5 12a7.5 7.5 0 0 1-13.300 4.800M4.500 12a7.5 7.5 0 0 1 13.300-4.800M18.500 3.500v4h-4M5.500 20.500v-4h4"/>',
   sort:   '<path d="M7 5v14M4 16l3 3 3-3M13 7h7M13 12h5M13 17h3"/>',
+  romm:   '<rect class="f" x="5.5" y="3.5" width="13" height="17" rx="1.5"/><path d="M8.5 3.5v4h7v-4M9 12.5a3.2 3.2 0 0 1 6 0M15 15.5a3.2 3.2 0 0 1-6 0M14.6 10.6l.5 1.9-1.9.4M9.4 17.4l-.5-1.9 1.9-.4"/>',
   gear:   '<circle class="f" cx="12" cy="12" r="3.2"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.100 2.100M15.900 15.900 18 18M18 6l-2.100 2.100M8.100 15.900 6 18"/>'
 };
 const ICOL={open:'#ffd257', backup:'#5ee0a0', view:'#7cc4ff', move:'#ffb84d', cloud:'#8ad8ff', del:'#ff6b6b', hide:'#b9a3ff',
             art:'#ff8fd0', restore:'#4fe0d0', menu:'#ffd257', plus:'#5ee0a0', clock:'#4fe0d0', drive:'#a9b6d8', size:'#ffa86b',
-            sound:'#7cc4ff', look:'#ff8fd0', grid:'#ffd257', library:'#5ee0a0', gear:'#a9b6d8'};
+            sound:'#7cc4ff', look:'#ff8fd0', grid:'#ffd257', library:'#5ee0a0', gear:'#a9b6d8', romm:'#c58bff'};
 // col: a colour, or '' to take the text colour; left out = the icon's own colour
 function icon(n, col){
   const c = col===undefined ? ICOL[n] : col;
@@ -1933,7 +1946,7 @@ addbox.onclick=e=>{ if(e.target===addbox) addClose(); };
    left / right changes it, Enter / A selects. Text fields take typing (Esc or B leaves the field). */
 const optbox=document.getElementById('optbox'), ENV=window.SAVECUBE_ENV||null;
 let optSel=0, optItems=[], optReload=false, optResetAt=0, optNote='', optForgetAt=0;
-const optInputs={newName:'', newPath:'', sgdb:''};
+const optInputs={newName:'', newPath:'', sgdb:'', rommUrl:'', rommUser:'', rommPass:''};
 const CHEV=d=>`<svg viewBox="0 0 16 16"><path class="s" d="${d<0?'M10 3.5 5.5 8l4.5 4.5':'M6 3.5 10.5 8 6 12.5'}"/></svg>`;
 const title1=t=>t.charAt(0)+t.slice(1).toLowerCase();
 // The rows, most-used first: sound, what the grid shows, the library, looks, then the set-once sections.
@@ -1989,6 +2002,19 @@ function optList(){
          sub:'skipped on normal runs because SteamGridDB had nothing for them', act:()=>optArtRun({retryMisses:true})});
     if(APP && ks) row({id:'artForget', label: optForgetAt>performance.now() ? 'Press again to forget the key' : 'Forget the saved key', kind:'button', danger:true,
          sub:'deletes the saved key file', act:optForgetKey});
+    if(APP && APP.rommState && DATA.some(d=>d.src==='emu')){
+      const rs=APP.rommState();
+      sec('RomM', rs.signedIn ? `Signed in to ${rs.url} as ${rs.user}. C on an emulator game sends or gets its save.` :
+                                'A RomM server keeps emulator saves per ROM. Sign in to send and get saves (C on an emulator game).', 'romm');
+      if(!rs.signedIn){
+        if(!optInputs.rommUrl && rs.url) optInputs.rommUrl=rs.url;
+        if(!optInputs.rommUser && rs.user) optInputs.rommUser=rs.user;
+        row({id:'rommUrl', label:'Server address', kind:'input', ph:'http://192.168.1.20:8080', act:()=>optFocus('rommUser')});
+        row({id:'rommUser', label:'User name', kind:'input', ph:'your RomM user', act:()=>optFocus('rommPass')});
+        row({id:'rommPass', label:'Password', kind:'input', pw:true, ph:'only sent to your server; not kept', act:optRommLogin});
+        row({id:'rommLogin', label:'Sign in', kind:'button', act:optRommLogin});
+      } else row({id:'rommForget', label:'Sign out of RomM', kind:'button', danger:true, act:()=>APP.rommForget().then(()=>{ optNote='Signed out of RomM.'; optRender(); })});
+    }
     sec('Synced folders', 'Saves inside these get a tab of their own. Changes reload the page when you close Options.', 'cloud');
     for(const [k,n] of SYNC_BUILTIN) row({id:'sync_'+k, label:n, kind:'toggle', get:()=>!syncOff.includes(k),
       set:v=>{ syncOff = v ? syncOff.filter(x=>x!==k) : [...syncOff, k]; saveSync(); optReload=true; }});
@@ -2141,6 +2167,17 @@ function optArtRun(opts){
   if(key && !/^[0-9a-f]{32}$/i.test(key)){ optNote="That doesn't look like a SteamGridDB key (32 letters and digits)."; optFocus('sgdb'); return; }
   if(!key && !keySaved()){ optNote='Paste a SteamGridDB key first: none is saved yet.'; optFocus('sgdb'); return; }
   optInputs.sgdb=''; optClose(true); rcOpen('art'); rcGo(key, opts);
+}
+function optRommLogin(){
+  const url=optInputs.rommUrl.trim().replace(/\/+$/,''), user=optInputs.rommUser.trim(), pass=optInputs.rommPass;
+  if(!/^https?:\/\/[^\s/]+/i.test(url)){ optNote='The server address starts with http:// or https://'; optFocus('rommUrl'); optRender(); return; }
+  if(!user || !pass){ optNote='Type the user name and password.'; optFocus(user ? 'rommPass' : 'rommUser'); optRender(); return; }
+  optNote='Signing in…'; optRender();
+  APP.rommLogin(url, user, pass).then(r=>{
+    optInputs.rommPass='';
+    optNote = r.ok ? `Signed in to RomM${r.version?' '+r.version:''}.` : (r.error||'Sign-in failed.');
+    if(!optbox.hidden) optRender();
+  }, e=>{ optNote='Sign-in failed: '+(e&&e.message||e); optRender(); });
 }
 // whether sgdb.key exists, read live from the app (the build-time ENV.sgdbKey goes stale once a key is saved)
 function keySaved(){
@@ -2338,6 +2375,105 @@ rsbox.onclick=e=>{
   if(row && rsPhase==='pick'){ const i=+row.dataset.i; if(i===rsSel) rsGo(); else { rsSel=i; rsRender(); } }
 };
 
+/* ============ RomM (app only) ============
+   C / the radial's RomM wedge on an emulator box. RomM is a self-hosted ROM library; it keeps saves per ROM. The dialog
+   finds this ROM on the server (platform by folder name, ROM by file name), then offers: send the save here to the
+   server, or get one of the server's saves. Getting one backs up the save here first ("before RomM") and then writes
+   the file into the emulator's save folder. The server address and sign-in live in main.js; the page never sees them. */
+const rxbox=document.getElementById('rxbox');
+let rxGame=null, rxRows=[], rxSel=0, rxPhase='', rxInfo=null;
+const rxReq = d => ({ name:d.name, system:d.system||'', romFile:d.romFile||'', rom:d.rom||'',
+  saves:d.saves.filter(x=>x.kind==='retroarch-save').map(x=>({path:x.path, kind:x.kind, only:x.only||null})) });
+function rxKeys(){
+  $id('rxKeys').innerHTML =
+    rxPhase==='pick' ? `${glyph('pick')}choose &nbsp; ${glyph('copy')}do it… &nbsp; ${glyph('close')}close` :
+    rxPhase==='confirm' ? `${glyph('copy')}yes, do it &nbsp; ${glyph('close')}back` :
+    rxPhase==='running' || rxPhase==='loading' ? 'talking to the server…' : `${glyph('copy')}close`;
+}
+const rxWhen = t => { if(!t) return ''; const d=new Date(t); return isNaN(d) ? '' : `${bkAgo(t)} · ${d.toLocaleDateString(undefined,{month:'short', day:'numeric', year:'numeric'})} ${d.toLocaleTimeString(undefined,{hour:'2-digit', minute:'2-digit'})}`; };
+function rxBuild(){
+  const r=rxInfo; rxRows=[];
+  if(!r || !r.ok || !r.rom) return;
+  const loc=r.local||[], newest=loc.reduce((a,x)=>Math.max(a, +new Date(x.modified)||0), 0);
+  if(loc.length) rxRows.push({kind:'up', label:'Send the save here to RomM', sub:`${loc.map(x=>x.file).join(', ')} · ${rxWhen(new Date(newest))}`});
+  for(const x of r.remote||[]){
+    const t=+new Date(x.updated)||0;
+    rxRows.push({kind:'get', id:x.id, file:x.file, label:`Get ${x.file}`, sub:`${rxWhen(x.updated)} · ${fmtBytes(x.bytes||0)}${x.emulator?' · '+x.emulator:''}`,
+      tag: !loc.length ? '' : t>newest+2000 ? 'newer on server' : t<newest-2000 ? 'older' : 'same time'});
+  }
+}
+function rxRender(){
+  const r=rxInfo, w=$id('rxWarn');
+  $id('rxList').innerHTML = rxRows.map((x,i)=>`
+    <div class="ob-row${i===rxSel?' on':''}" data-i="${i}"><span class="ob-kind">${icon(x.kind==='up'?'cloud':'backup')}</span><span class="ob-path"><b>${esc(x.label)}</b> · ${esc(x.sub)}</span>${x.tag?`<span class="rs-tag">${esc(x.tag)}</span>`:''}</div>`).join('');
+  const on=document.querySelector('#rxList .ob-row.on'); if(on) on.scrollIntoView({block:'nearest'});
+  const row=rxRows[rxSel];
+  if(rxPhase==='loading') w.innerHTML='';
+  else if(r && !r.ok) w.innerHTML=esc(r.error||'The server did not answer.');
+  else if(r && !r.rom && r.error) w.innerHTML=`${esc(r.error)} RomM keeps saves per ROM, so this game needs its platform and ROM on the server first.`;
+  else if(r && !r.rom) w.innerHTML=`This ROM isn't on the RomM server${r.platform?` (looked in <b>${esc(r.platform)}</b>)`:''}. RomM keeps saves per ROM, so add the ROM to RomM first, then try again.`;
+  else if(rxPhase==='confirm' && row && row.kind==='get')
+    w.innerHTML=`This writes the server's <b>${esc(row.file)}</b> into<div class="mono">${esc(r.target||'')}</div>The save here is backed up first ("before RomM"), so Restore can undo it. Close the emulator first.`;
+  else if(rxPhase==='confirm' && row && row.kind==='up')
+    w.innerHTML=`This sends ${esc(row.sub.split(' · ')[0])} to the server as a save of <b>${esc(r.rom.name)}</b>. The save here is not changed.`;
+  else if(rxPhase==='pick') w.innerHTML=`On the server as <b>${esc(r.rom.name)}</b> (${esc(r.rom.platform||'')}). ${(r.remote||[]).length ? '' : 'No saves there yet.'}`;
+  else w.innerHTML='';
+  rxKeys();
+}
+function rxOpen(){
+  if(devBlock()) return;
+  if(!APP || !APP.rommState){ toast('ROMM NEEDS THE APP', 1800); blip(300,.08); return; }
+  const ts=pickedAll(); if(ts.length!==1 || ts[0].src!=='emu'){ toast(ts.length>1 ? 'ROMM: ONE GAME AT A TIME' : 'ROMM IS FOR EMULATOR GAMES', 1600); blip(300,.08); return; }
+  if(!APP.rommState().signedIn){ toast('SIGN IN TO ROMM IN OPTIONS FIRST', 2000); blip(300,.08); return; }
+  const d=ts[0]; if(!d.rom){ toast('ROMM NEEDS THE ROM FILE', 1600); blip(300,.08); return; }
+  rxGame=d; rxInfo=null; rxRows=[]; rxSel=0; rxPhase='loading';
+  $id('rxTitle').textContent=d.name; $id('rxState').textContent='Looking for this ROM on the server…';
+  rxRender(); rxbox.hidden=false; blip(800);
+  APP.rommStatus(rxReq(d)).then(r=>{
+    if(rxbox.hidden || rxGame!==d) return;
+    rxInfo=r; rxPhase = r.ok && r.rom && (r.remote.length || r.local.length) ? 'pick' : 'done';
+    $id('rxState').textContent=''; rxBuild(); rxRender();
+  }, e=>{ rxInfo={ok:false, error:String(e&&e.message||e)}; rxPhase='done'; $id('rxState').textContent=''; rxRender(); });
+}
+function rxMove(dy){
+  if(rxPhase!=='pick') return;
+  const n=Math.max(0, Math.min(rxRows.length-1, rxSel+dy)); if(n===rxSel){ tickEdge(); return; }
+  rxSel=n; rxRender(); blip(700,.04);
+}
+function rxGo(){
+  if(rxPhase==='done'){ rxClose(); return; }
+  if(rxPhase==='pick'){ if(!rxRows[rxSel]) return; rxPhase='confirm'; rxRender(); blip(500,.1,'sawtooth'); return; }
+  if(rxPhase!=='confirm') return;
+  const row=rxRows[rxSel], d=rxGame, st=$id('rxState');
+  rxPhase='running'; rxRender();
+  st.textContent = row.kind==='up' ? 'Sending…' : 'Backing up the save here, then getting the server\'s copy…';
+  const job = row.kind==='up' ? APP.rommUpload(rxReq(d), rxInfo.rom.id) : APP.rommDownload(rxReq(d), rxInfo.rom.id, row.id, bkDir());
+  job.then(r=>{
+    rxPhase='done';
+    if(!r.ok){ st.textContent=r.error||'That did not work.'; blip(300,.14); }
+    else if(row.kind==='up'){ st.textContent=`Sent ${r.files} file${r.files>1?'s':''} to RomM.`; toast('SENT TO ROMM', 1200); blip(980,.16,'triangle'); }
+    else {
+      st.textContent=`Got ${row.file} from RomM.` + (r.safety ? ' The save from before is in the newest backup ("before RomM").' : '') + ' Sizes and dates on screen update at the next scan.';
+      toast('GOT THE SERVER\'S SAVE', 1200); blip(980,.16,'triangle'); bkRefresh();
+    }
+    $id('rxWarn').innerHTML=''; rxKeys();
+  }, e=>{ rxPhase='done'; st.textContent='Failed: '+(e&&e.message||e); rxKeys(); });
+}
+function rxBack(){
+  if(rxPhase==='confirm'){ rxPhase='pick'; rxRender(); blip(520,.06); return; }
+  rxClose();
+}
+function rxClose(){
+  if(rxPhase==='running'){ toast('WAIT FOR ROMM TO FINISH', 1200); return; }
+  rxbox.hidden=true; rxPhase=''; blip(520,.06);
+}
+document.getElementById('rxClose').onclick=rxClose;
+rxbox.onclick=e=>{
+  if(e.target===rxbox){ rxClose(); return; }
+  const row=e.target.closest('#rxList .ob-row');
+  if(row && rxPhase==='pick'){ const i=+row.dataset.i; if(i===rxSel) rxGo(); else { rxSel=i; rxRender(); } }
+};
+
 /* ============ view, move / cloud, rescan, old backups (app only) ============
    View (V / button / Options): the files in the selected game's save folders, newest first (read-only).
    Move (M) and Cloud (C): move the save folders somewhere else, or into OneDrive / Dropbox / ... (a "SaveCube Saves"
@@ -2391,6 +2527,9 @@ const RM_ITEMS=[
   {act:'move', label:'Move', key:'M', app:1}, {act:'cloud', label:'Cloud', key:'C', app:1},
   {act:'delete', ico:'del', label:'Delete', key:'Delete', danger:1}, {act:'hide', label:'Hide', key:'H', dev:1},
   {act:'art', label:'Box art', key:'G', app:1}, {act:'restore', label:'Restore', key:'R', app:1}];
+// On an emulator box the Cloud wedge is RomM instead (emulator saves can't be moved into a synced folder).
+const rmEmu=()=>{ const ts=pickedAll(); return ts.length>0 && ts.every(g=>g.src==='emu'); };
+const rmIt=i=>{ const it=RM_ITEMS[i]; return it && it.act==='cloud' && rmEmu() ? {act:'romm', label:'RomM', key:'C', app:1} : it; };
 const RM_R=148;
 const rmScale=()=>Math.max(.75, Math.min(3, Math.min(innerWidth/1600, innerHeight/900)));   // grows with the window, like the rest of the UI
 let rmSel=-1, rmSrc='', rmT0=0, rmYHeld=false, rmYAimed=false, rmYPrev=false, rmCloseT=0, rmKeysDown=new Set();
@@ -2399,6 +2538,7 @@ function rmItemOff(it){
   const ts=pickedAll(); if(!ts.length) return 'nothing selected';
   if(it.app && !APP) return 'needs the app';
   if(!it.dev && ts.every(g=>g.device)) return 'view only here';
+  if(it.act==='romm' && pickedAll().length>1) return 'one game at a time';
   if(['backup','view','move','cloud','delete'].includes(it.act) && !targets().some(g=>g.saves.length)) return 'no save';
   return '';
 }
@@ -2418,8 +2558,8 @@ function rmOpen(src, x, y){
   const d=view[sel], ts=pickedAll(), many=ts.length>1;
   const kb=inputMode!=='pad';
   let html=`<div class="rm-disc"></div><div class="rm-wedge"></div><div class="rm-title">${esc(many ? `${ts.length} marked games` : d.name)}</div>`;
-  RM_ITEMS.forEach((it,i)=>{
-    const a=i*Math.PI/4-Math.PI/2, off=rmItemOff(it), ic=it.ico||it.act;
+  RM_ITEMS.forEach((_,i)=>{
+    const it=rmIt(i), a=i*Math.PI/4-Math.PI/2, off=rmItemOff(it), ic=it.ico||it.act;
     html+=`<div class="rm-b${off?' off':''}${it.danger?' danger':''}" data-i="${i}" style="--bx:${(Math.cos(a)*RM_R).toFixed(1)}px;--by:${(Math.sin(a)*RM_R).toFixed(1)}px;--dl:${i*14}ms;--ic:${ICOL[ic]}">
       <div class="rm-f">${icon(ic)}${esc(it.label)}<small>${off ? esc(off) : kb ? esc(it.key==='Delete'?'Del':it.key) : ''}</small></div></div>`;
   });
@@ -2440,7 +2580,7 @@ function rmPaint(){
   rmRing.querySelectorAll('.rm-b').forEach(b=>b.classList.toggle('on', +b.dataset.i===rmSel || (rmSel===-1 && b.dataset.i==='-1' && rmSrc!=='mouse')));
   rm.classList.toggle('aim', rmSel>=0);
   if(rmSel>=0){ // the wedge turns the short way round to the aimed slice, in that action's colour
-    rm.style.setProperty('--wc', ICOL[RM_ITEMS[rmSel].ico||RM_ITEMS[rmSel].act]);
+    rm.style.setProperty('--wc', ICOL[rmIt(rmSel).ico||rmIt(rmSel).act]);
     const cur=parseFloat(rm.style.getPropertyValue('--wa'))||0, want=rmSel*45;
     const d=((want-cur)%360+540)%360-180; rm.style.setProperty('--wa', (cur+d)+'deg');
   }
@@ -2448,7 +2588,7 @@ function rmPaint(){
 function rmAim(i){ if(i===rmSel) return; rmSel=i; rmPaint(); if(i>=0) tick(0, 1, i, 8); }
 function rmAngle(dx, dy){ return ((Math.round((Math.atan2(dy, dx)+Math.PI/2)/(Math.PI/4))%8)+8)%8; }
 function rmGo(){
-  const i=rmSel, it=RM_ITEMS[i];
+  const i=rmSel, it=rmIt(i);
   if(i>=0 && rmItemOff(it)){ toast(rmItemOff(it).toUpperCase(), 1300); blip(300,.08); return; }
   { const b=rmRing.querySelector(`.rm-b[data-i="${i<0?-1:i}"]`); if(b) b.classList.add('go'); rm.classList.add('picked'); }
   rmClose(true); blip(980,.1,'triangle');
@@ -2658,6 +2798,7 @@ function mvRender(){
 }
 function mvOpen(mode){
   if(devBlock()) return;
+  if(mode==='cloud' && rmEmu()){ rxOpen(); return; }   // an emulator save's "cloud" is RomM
   if(!APP){ toast((mode==='cloud'?'CLOUD':'MOVE')+' NEEDS THE APP', 1800); blip(300,.08); return; }
   const all=targets().filter(g=>g.saves.length), ts=all.filter(g=>!g.saves.some(s=>s.only));   // emulator saves can't move yet
   if(!ts.length){ toast(all.length ? "EMULATOR SAVES CAN'T BE MOVED YET" : 'NO SAVE TO MOVE', 1600); blip(300,.08); return; }
@@ -2880,6 +3021,7 @@ function doAct(act){
   else if(act==='cloud') mvOpen('cloud');
   else if(act==='hide') hideToggle();
   else if(act==='art') apOpen();
+  else if(act==='romm') rxOpen();
   else if(act==='radial') rmOpen('pad');
 }
 document.querySelector('.acts').onclick = e=>{
@@ -3025,6 +3167,13 @@ document.onkeydown = e=>{
     else if(e.key==='ArrowUp') mvMove(-1);
     e.preventDefault(); return;
   }
+  if(!rxbox.hidden){
+    if(e.key==='Escape'||e.key==='Backspace') rxBack();
+    else if(e.key==='Enter' && !e.repeat) rxGo();
+    else if(e.key==='ArrowDown') rxMove(1);
+    else if(e.key==='ArrowUp') rxMove(-1);
+    e.preventDefault(); return;
+  }
   if(!rsbox.hidden){
     if(e.key==='Escape'||e.key==='Backspace') rsBack();
     else if(e.key==='Enter' && !e.repeat) rsGo();
@@ -3163,6 +3312,11 @@ function padTick(dt){
     return;
   }
   if(!bkbox.hidden){ if(press(1)||press(8)) bkClose(); else if(press(0)) bkGo(); return; }
+  if(!rxbox.hidden){
+    if(press(1)) rxBack(); else if(press(0)) rxGo();
+    if(press(13)) rxMove(1); if(press(12)) rxMove(-1);
+    return;
+  }
   if(!rsbox.hidden){
     if(press(1)) rsBack(); else if(press(0)) rsGo();
     if(press(13)) rsMove(1); if(press(12)) rsMove(-1);
@@ -3341,7 +3495,7 @@ function liveApply(){
     if(sv.length && APP.folderStats) APP.folderStats(sv.map(x=>x.path)).then(S=>{ sv.forEach((x,i)=>{ if(S[i]) Object.assign(x, S[i]); }); man.forEach(recalc); if(view[sel]) detail(); }, ()=>{}); }
   liveShow(changed);
 }
-function anyBoxOpen(){ return rmUp() || [delbox, ob, addbox, optbox, apbox, bkbox, rsbox, vwbox, mvbox, rcbox].some(b=>!b.hidden); }
+function anyBoxOpen(){ return rmUp() || [delbox, ob, addbox, optbox, apbox, bkbox, rsbox, rxbox, vwbox, mvbox, rcbox].some(b=>!b.hidden); }
 function liveBoxesClosed(){ return !anyBoxOpen(); }
 function liveShow(changed){
   const keepSel=view[sel], el=grid.children[sel], y0=el ? el.offsetTop-main.scrollTop : null;
