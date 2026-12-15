@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('savecubeApp', {
   artPick: req => ipcRenderer.invoke('art-pick', req),                    // {id, url} -> {ok, square: data URI}
   onArtBuilt: cb => { ipcRenderer.removeAllListeners('art-built'); ipcRenderer.on('art-built', (_e, p) => cb(p)); },
   rescanCancel: () => ipcRenderer.invoke('rescan-cancel'),
+  rommState: () => ipcRenderer.sendSync('romm-state'),                    // -> {url, user, signedIn} (never the token)
+  rommLogin: (url, user, pass) => ipcRenderer.invoke('romm-login', url, user, pass),   // -> {ok, version, error}
+  rommForget: () => ipcRenderer.invoke('romm-forget'),
+  rommStatus: req => ipcRenderer.invoke('romm-status', req),              // emulator game -> {ok, rom, platform, remote, local, target}
+  rommUpload: (req, romId) => ipcRenderer.invoke('romm-upload', req, romId),               // send the save here
+  rommDownload: (req, romId, saveId, root) => ipcRenderer.invoke('romm-download', req, romId, saveId, root),   // backup, then write
   onLibraryUpdate: cb => { ipcRenderer.removeAllListeners('library-update');                 // live loading:
                            ipcRenderer.on('library-update', (_e, u) => cb(u)); },           // {games, replace?, scanned?, art?}
   onRescanProgress: cb => { ipcRenderer.removeAllListeners('rescan-progress');

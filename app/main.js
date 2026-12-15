@@ -904,6 +904,100 @@ const HIDDEN_FILE = () => path.join(DATA_DIR, 'hidden.json');
 const cleanHidden = list => (Array.isArray(list) ? list : []).slice(0, 5000)
   .filter(h => h && typeof h.key === 'string' && h.key.trim())
   .map(h => ({ key: h.key.trim().toLowerCase().slice(0, 300), name: String(h.name || '').slice(0, 200) }));
+/* ---------------- RomM ----------------
+   A RomM server keeps emulator saves per ROM. Sign-in, the token and every request stay here (app\romm.js); the page
+   only gets the address, the user name and results. Getting a save backs up the one here first ("before RomM"). */
+const { safeStorage } = require('electron');
+const { makeClient, SAVE_EXT } = require('./romm');
+const ROMM_FILE = () => process.env.SAVECUBE_ROMMFILE || path.join(app.getPath('userData'), 'romm.json');   // tests: a scratch file
+let rommClient = null;
+const romm = () => rommClient || (rommClient = makeClient(ROMM_FILE(), {
+  enc: s => safeStorage.isEncryptionAvailable() ? 'e:' + safeStorage.encryptString(s).toString('base64') : 'p:' + Buffer.from(s).toString('base64'),
+  dec: s => { try { return s.startsWith('e:') ? safeStorage.decryptString(Buffer.from(s.slice(2), 'base64')) : Buffer.from(String(s).slice(2), 'base64').toString(); } catch (e) { return ''; } },
+}));
+let rommBusy = false;
+// The page's description of one emulator game, checked: only RetroArch save folders it already knows, only plain file names.
+function rommReq(req) {
+  if (!req || typeof req !== 'object') return null;
+  const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+  const out = { name: str(req.name, 200), system: str(req.system, 40).toLowerCase(), romFile: str(req.romFile, 260), rom: str(req.rom, 1000), saves: [] };
+  for (const sv of Array.isArray(req.saves) ? req.saves.slice(0, 10) : []) {
+    if (!sv || !isDir(sv.path)) continue;
+    out.saves.push({ path: path.resolve(sv.path), kind: 'retroarch-save', only: (cleanOnly(sv.only) || []).filter(n => SAVE_EXT.test(n)) });
+  }
+  return out;
+}
+// Where a downloaded save goes: the folder its save is in now, else EmuDeck's RetroArch folder beside the ROM's roms\<system>.
+function rommTarget(r) {
+  if (r.saves.length) return r.saves[0].path;
+  if (!r.rom || !path.isAbsolute(r.rom)) return '';
+  const sysDir = path.dirname(path.resolve(r.rom)), romsDir = path.dirname(sysDir);
+  if (path.basename(romsDir).toLowerCase() !== 'roms') return '';
+  const d = path.join(path.dirname(romsDir), 'saves', 'retroarch', 'saves');
+  return isDir(d) ? d : '';
+}
+function rommLocal(r) {
+  const out = [];
+  for (const sv of r.saves) for (const n of sv.only) {
+    try { const t = fs.statSync(path.join(sv.path, n)); if (t.isFile()) out.push({ file: n, path: path.join(sv.path, n), bytes: t.size, modified: t.mtime.toISOString() }); } catch (e) {}
+  }
+  return out;
+}
+ipcMain.on('romm-state', ev => { try { ev.returnValue = romm().state(); } catch (e) { ev.returnValue = { url: '', user: '', signedIn: false }; } });
+ipcMain.handle('romm-login', async (_e, url, user, pass) => {
+  if (typeof url !== 'string' || typeof user !== 'string' || typeof pass !== 'string' || !user || !pass || url.length > 300) return { ok: false, error: 'Type the address, user name and password.' };
+  try { return await romm().login(url, user, pass); } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('romm-forget', () => { romm().forget(); return true; });
+ipcMain.handle('romm-status', async (_e, req) => {
+  const r = rommReq(req); if (!r) return { ok: false, error: 'Nothing selected.' };
+  try {
+    const f = await romm().findRom(r);
+    if (f.noPlatform) return { ok: true, rom: null, platform: '', local: rommLocal(r), remote: [], target: rommTarget(r),
+                               error: `No ${f.noPlatform} platform on the server.` };
+    if (!f.rom) return { ok: true, rom: null, platform: f.platform, local: rommLocal(r), remote: [], target: rommTarget(r) };
+    return { ok: true, rom: f.rom, platform: f.platform, local: rommLocal(r), remote: await romm().saves(f.rom.id), target: rommTarget(r) };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('romm-upload', async (_e, req, romId) => {
+  const r = rommReq(req); if (!r || !(+romId > 0)) return { ok: false, error: 'Nothing to send.' };
+  if (rommBusy) return { ok: false, error: 'RomM is busy with another save.' };
+  const files = rommLocal(r); if (!files.length) return { ok: false, error: 'There is no save here to send.' };
+  rommBusy = true;
+  try { for (const f of files) await romm().upload(+romId, f.path, f.file); return { ok: true, files: files.length }; }
+  catch (e) { return { ok: false, error: e.message }; }
+  finally { rommBusy = false; }
+});
+ipcMain.handle('romm-download', async (_e, req, romId, saveId, root) => {
+  const r = rommReq(req); if (!r || !(+romId > 0) || !(+saveId > 0)) return { ok: false, error: 'Nothing to get.' };
+  if (typeof root !== 'string' || !path.isAbsolute(root)) return { ok: false, error: 'The backup folder must be a full path.' };
+  if (rommBusy || backupBusy) return { ok: false, error: 'Another copy is running; try again in a moment.' };
+  const target = rommTarget(r);
+  if (!target) return { ok: false, error: "No save folder is known for this ROM yet. Play it once so the emulator makes one, then rescan." };
+  const why = restoreTargetOk(target, path.resolve(root)); if (why) return { ok: false, error: `Won't write into ${target}: ${why}.` };
+  rommBusy = backupBusy = true;
+  try {
+    const sv = (await romm().saves(+romId)).find(x => +x.id === +saveId);
+    if (!sv) return { ok: false, error: 'That save is no longer on the server.' };
+    const ext = (String(sv.file).match(SAVE_EXT) || [''])[0].toLowerCase();
+    if (!ext) return { ok: false, error: `${sv.file} isn't a RetroArch save file (.srm / .sav / .rtc).` };
+    if (!r.romFile || /[\\/:*?"<>|\x00-\x1f]/.test(r.romFile)) return { ok: false, error: "Can't tell this ROM's file name." };
+    const name = r.romFile + ext;                              // RetroArch finds the save by the ROM's file name
+    const data = await romm().download(sv);
+    let safety = '';
+    if (fs.existsSync(path.join(target, name))) {             // back up what's here first; stop if it can't be read
+      const [safe] = await runJobs(path.resolve(root), [{ name: r.name, source: 'emu', saves: [{ path: target, kind: 'retroarch-save', only: [name] }] }], 'before RomM', { files: 0, bytes: 0 }, () => {});
+      if (safe.errors) return { ok: false, error: 'Nothing was changed: the save here could not be read for the safety copy. Close the emulator and try again.' };
+      safety = safe.dir;
+    }
+    const tmp = path.join(target, name + '.savecube-tmp');
+    await fsp.writeFile(tmp, data); await fsp.rename(tmp, path.join(target, name));
+    const t = new Date(sv.updated); if (!isNaN(t)) await fsp.utimes(path.join(target, name), t, t).catch(() => {});
+    return { ok: true, file: name, bytes: data.length, target, safety };
+  } catch (e) { return { ok: false, error: e.message }; }
+  finally { rommBusy = backupBusy = false; }
+});
+
 ipcMain.on('hidden-get', ev => {
   try { ev.returnValue = fs.existsSync(HIDDEN_FILE()) ? cleanHidden(JSON.parse(fs.readFileSync(HIDDEN_FILE(), 'utf8').replace(/^\uFEFF/, ''))) : null; }
   catch (e) { ev.returnValue = null; }
