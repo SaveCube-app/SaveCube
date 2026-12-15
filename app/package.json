@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win dir"
+    "dist": "electron-builder --win dir",
+    "dist:linux": "electron-builder --linux tar.gz"
   },
   "devDependencies": {
     "electron": "^45.7.0",
@@ -25,6 +26,7 @@
       "main.js",
       "preload.js",
       "devices.js",
+      "build-page.js",
       "icon.png",
       "package.json"
     ],
@@ -32,6 +34,13 @@
     "win": {
       "target": "dir",
       "icon": "icon.ico"
+    },
+    "linux": {
+      "target": "tar.gz",
+      "icon": "icon.png",
+      "category": "Game",
+      "executableName": "savecube",
+      "artifactName": "SaveCube-${version}-linux-x64.${ext}"
     },
     "npmRebuild": false,
     "extraResources": [
@@ -44,6 +53,8 @@
           "scan-games.ps1",
           "scrape-art.ps1",
           "scan-emu.py",
+          "scan-linux.js",
+          "scrape-art.js",
           "three.min.js",
           "music.ogg",
           "sfx/*.ogg",

@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('savecubeApp', {
   isDeck: process.env.SteamDeck === '1',                     // set by Steam on a Steam Deck
+  platform: process.platform,
   openFolder: p => ipcRenderer.invoke('open-folder', p),     // -> {ok, error}
   pickFolder: title => ipcRenderer.invoke('pick-folder', title), // -> path or null
   backupDefault: () => ipcRenderer.invoke('backup-default'),            // -> default backup folder

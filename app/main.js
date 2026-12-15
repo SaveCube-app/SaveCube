@@ -9,9 +9,14 @@ const fsp = fs.promises;
 const os = require('os');
 const devices = require('./devices');   // saves on other devices, view-only
 
+const { buildPage } = require('./build-page');
+const WIN = process.platform === 'win32';
+// The page build and the art fetch have a PowerShell and a JS version; Windows uses PowerShell unless told otherwise.
+const JS_TOOLS = !WIN || process.env.SAVECUBE_JSTOOLS === '1';
+
 // Find the SaveCube folder (page, scripts, data-pc). Unpacked it is one level above app\.
-// Packaged, the code is inside app.asar, so walk up from the exe to a folder holding the page or build-inline.ps1.
-const isRoot = d => fs.existsSync(path.join(d, 'savecube-live-pc.html')) || fs.existsSync(path.join(d, 'build-inline.ps1'));
+// Packaged, the code is inside app.asar, so walk up from the exe to a folder holding the page or the viewer source.
+const isRoot = d => fs.existsSync(path.join(d, 'savecube-live-pc.html')) || fs.existsSync(path.join(d, 'savecube-mockup.html'));
 function findRoot() {
   if (process.env.SAVECUBE_ROOT) return path.resolve(process.env.SAVECUBE_ROOT);
   if (!app.isPackaged) return path.resolve(__dirname, '..');
@@ -22,7 +27,7 @@ function findRoot() {
 }
 const ROOT = findRoot();
 // A source checkout keeps the page and data-pc beside the scripts; a release copy keeps both under
-// %APPDATA%\SaveCube\library, created on first run.
+// the app's user-data folder (%APPDATA%\SaveCube\library, ~/.config/SaveCube/library), created on first run.
 const USER_LIB = path.join(app.getPath('userData'), 'library');
 const PAGE = process.env.SAVECUBE_PAGE || (fs.existsSync(path.join(ROOT, 'savecube-live-pc.html')) || fs.existsSync(path.join(ROOT, 'data-pc'))
   ? path.join(ROOT, 'savecube-live-pc.html') : path.join(USER_LIB, 'savecube.html'));
@@ -31,17 +36,18 @@ const OPENLOG = process.env.SAVECUBE_OPENLOG || '';       // tests: log folders 
 const PICK = process.env.SAVECUBE_PICK;                   // tests: what the folder picker returns
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
-if (process.platform === 'win32') app.setAppUserModelId('SaveCube');   // so the taskbar shows the SaveCube icon
+if (WIN) app.setAppUserModelId('SaveCube');   // so the taskbar shows the SaveCube icon
 
 let win = null;
 function isDir(p) {
   if (typeof p !== 'string' || p.length > 1024 || !path.isAbsolute(p)) return false;
   try { return fs.statSync(p).isDirectory(); } catch (e) { return false; }
 }
-// Map a file:///C:/... link to a folder path; anything else gives null.
+// Map a file:///C:/... (or file:///home/...) link to a folder path; anything else gives null.
 function fileUrlToDir(url) {
   try { const u = new URL(url); if (u.protocol !== 'file:') return null;
-        const p = decodeURIComponent(u.pathname).replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
+        let p = decodeURIComponent(u.pathname);
+        if (WIN) p = p.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
         return isDir(p) ? p : null; } catch (e) { return null; }
 }
 
@@ -75,14 +81,23 @@ function create() {
     if (input.type === 'keyDown' && input.key === 'F11') { win.setFullScreen(!win.isFullScreen()); e.preventDefault(); }
   });
   win.once('ready-to-show', () => { if (!HIDDEN) win.show(); });
-  if (fs.existsSync(PAGE)) { win.loadFile(PAGE); return; }
-  if (!fs.existsSync(path.join(ROOT, 'build-inline.ps1'))) {   // a moved exe can't find its folder: say so rather than show a blank window
-    dialog.showErrorBox('SaveCube', `Can't find the SaveCube files.\nLooked in: ${ROOT}\n\nKeep SaveCube.exe in the folder it came in, next to its resources folder.`);
+  if (fs.existsSync(PAGE) && !viewerChanged()) { win.loadFile(PAGE); return; }
+  if (!fs.existsSync(path.join(ROOT, 'savecube-mockup.html'))) {   // a moved exe can't find its folder: say so rather than show a blank window
+    dialog.showErrorBox('SaveCube', `Can't find the SaveCube files.\nLooked in: ${ROOT}\n\nKeep SaveCube in the folder it came in, next to its resources folder.`);
     app.quit(); return;
   }
   firstPage();
 }
-// First run, no page yet: build one (from the existing library, else an empty one) and load it.
+// A release copy's page is built from the viewer that came with the app. After an update the viewer differs, so the
+// page is built again (from the same library); a small stamp beside the page says which viewer made it.
+const STAMP = PAGE + '.viewer';
+const viewerStamp = () => { try { const t = fs.statSync(path.join(ROOT, 'savecube-mockup.html')); return `${t.size}-${Math.round(t.mtimeMs)}`; } catch (e) { return ''; } };
+function viewerChanged() {
+  if (!PAGE.startsWith(USER_LIB) || !viewerStamp()) return false;
+  try { return fs.readFileSync(STAMP, 'utf8').trim() !== viewerStamp(); } catch (e) { return true; }
+}
+const stampPage = () => { if (PAGE.startsWith(USER_LIB)) fsp.writeFile(STAMP, viewerStamp()).catch(() => {}); };
+// First run (no page yet) or first run after an update: build one (from the existing library, else an empty one) and load it.
 // The page starts a scan itself when its library is empty.
 async function firstPage() {
   win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<body style="margin:0;background:#0d0b1e;color:#b9b4e0;font:20px Bahnschrift,sans-serif;display:grid;place-items:center;height:100vh">Getting SaveCube ready…</body>'));
@@ -95,9 +110,9 @@ async function firstPage() {
       await fsp.writeFile(path.join(tmp, 'library.json'), JSON.stringify({ scanned: null, games: [] }));
     }
     backupBusy = true;
-    const r = await runPs(['-File', path.join(ROOT, 'build-inline.ps1'), '-Data', data, '-Out', PAGE + '.new'], null);
+    const r = await runBuild(data, PAGE + '.new', null);
     if (r.code !== 0 || !fs.existsSync(PAGE + '.new')) throw new Error((r.tail || []).slice(-3).join(' / ') || 'build failed');
-    await fsp.rename(PAGE + '.new', PAGE);
+    await fsp.rename(PAGE + '.new', PAGE); stampPage();
   } catch (e) {
     dialog.showErrorBox('SaveCube', `Could not build the SaveCube page.\n${e.message || e}`); app.quit(); return;
   } finally { backupBusy = false; rescanChild = null; if (tmp) fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
@@ -125,8 +140,10 @@ const BACKUP_DEFAULT = process.env.SAVECUBE_BACKUPDIR || path.join(os.homedir(),
 const safeName = s => (String(s).replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '') || 'game').slice(0, 80);
 const stamp = d => { const z = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}.${z(d.getMinutes())}.${z(d.getSeconds())}`; };
-const inside = (child, parent) => { const c = path.resolve(child).toLowerCase(), p = path.resolve(parent).toLowerCase().replace(/\\$/, '');
-  return c === p || c.startsWith(p + '\\'); };
+// File names differ by case on Linux and not on Windows.
+const nameKey = s => WIN ? String(s).toLowerCase() : String(s);
+const inside = (child, parent) => { const c = nameKey(path.resolve(child)), p = nameKey(path.resolve(parent)).replace(/[\\/]$/, '');
+  return c === p || c.startsWith(p + path.sep); };
 let backupBusy = false;
 // Emulator saves share a folder with other games, so such a save lists its own files in `only` (names inside `path`).
 // Backup / restore / delete then touch just those files, never the folder; Move refuses them.
@@ -242,14 +259,24 @@ ipcMain.handle('backup-list', async (_e, root) => {
    The current saves are backed up first (reason "before restore"); if that copy hits an unreadable file
    (the game is probably running), nothing is restored. Targets come from savecube-backup.json and are refused
    when they are a drive root, too shallow, a user / AppData / Documents folder (or above one), or hold the backup folder. */
-const PROTECTED = [os.homedir(), process.env.APPDATA, process.env.LOCALAPPDATA, app.getPath('documents'),
-                   path.join(os.homedir(), 'AppData', 'LocalLow'), path.join(os.homedir(), 'Saved Games'),
-                   process.env.SystemRoot || 'C:\\Windows', process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
+const HOME = os.homedir();
+const PROTECTED = (WIN
+  ? [HOME, process.env.APPDATA, process.env.LOCALAPPDATA, app.getPath('documents'),
+     path.join(HOME, 'AppData', 'LocalLow'), path.join(HOME, 'Saved Games'),
+     process.env.SystemRoot || 'C:\\Windows', process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
+  : [HOME, app.getPath('documents'), path.join(HOME, '.local', 'share'), path.join(HOME, '.config'), path.join(HOME, '.var', 'app'),
+     path.join(HOME, '.steam'), path.join(HOME, '.local', 'share', 'Steam', 'steamapps', 'common'),
+     path.join(HOME, '.local', 'share', 'Steam', 'steamapps', 'compatdata'), path.join(HOME, '.local', 'share', 'Steam', 'userdata'),
+     path.join(HOME, 'Emulation'), '/usr', '/etc', '/var', '/opt', '/boot', '/run/media']).filter(Boolean);
+// Folders every Windows game shares inside a Proton / Wine prefix: the prefix itself down to AppData, Documents and so on.
+const PREFIX_SHARED = /[\\/](pfx|drive_c)([\\/]users([\\/][^\\/]+([\\/](AppData([\\/](Roaming|Local|LocalLow))?|Documents([\\/]My Games)?|Saved Games))?)?)?$/i;
+const STEAM_SHARED = /[\\/]steamapps([\\/](common|compatdata([\\/]\d+)?))?$|[\\/]userdata([\\/]\d+([\\/]\d+)?)?$/i;
 function restoreTargetOk(p, root) {
   if (typeof p !== 'string' || !path.isAbsolute(p)) return 'not a full path';
   const r = path.resolve(p);
   if (path.parse(r).root.toLowerCase() === r.toLowerCase() || r.split(/[\\/]/).filter(Boolean).length < 3) return 'too close to the drive root';
   if (PROTECTED.some(x => inside(x, r))) return 'a system or user folder';
+  if (!WIN && (PREFIX_SHARED.test(r) || STEAM_SHARED.test(r))) return 'a folder other games share';
   if (inside(root, r) || inside(r, root)) return 'overlaps the backup folder';
   return '';
 }
@@ -266,10 +293,10 @@ async function readSnap(root, dir) {
 async function mirror(src, dst, st, root) {          // make dst match src exactly
   await fsp.mkdir(dst, { recursive: true });
   let want;
-  try { want = new Map((await fsp.readdir(src, { withFileTypes: true })).filter(e => !e.isSymbolicLink()).map(e => [e.name.toLowerCase(), e])); }
+  try { want = new Map((await fsp.readdir(src, { withFileTypes: true })).filter(e => !e.isSymbolicLink()).map(e => [nameKey(e.name), e])); }
   catch (e) { st.errors.push(`${src}: ${e.code}`); return; }
   for (const e of await fsp.readdir(dst, { withFileTypes: true }).catch(() => [])) {
-    const d = path.join(dst, e.name), w = want.get(e.name.toLowerCase());
+    const d = path.join(dst, e.name), w = want.get(nameKey(e.name));
     if (e.isSymbolicLink() || inside(d, root)) continue;
     if (!w || w.isDirectory() !== e.isDirectory()) {
       try { await fsp.rm(d, { recursive: true, force: true }); st.removed++; } catch (err) { st.errors.push(`${d}: ${err.code}`); }
@@ -411,7 +438,7 @@ ipcMain.handle('list-files', async (_e, dir, only) => {
     let ents; try { ents = await fsp.readdir(d, { withFileTypes: true }); } catch (e) { return; }
     for (const e of ents) {
       if (out.length >= 3000) { more = true; return; }
-      const p = path.join(d, e.name), r = rel ? rel + '\\' + e.name : e.name;
+      const p = path.join(d, e.name), r = rel ? rel + path.sep + e.name : e.name;
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) { out.push({ rel: r, dir: true }); if (depth < 8) await walk(p, r, depth + 1); continue; }
       if (!e.isFile()) continue;
@@ -462,7 +489,10 @@ ipcMain.handle('sync-roots', () => {
     try { const j = JSON.parse(fs.readFileSync(path.join(base, 'Dropbox', f), 'utf8'));
           for (const k of Object.keys(j)) add(k === 'personal' ? 'Dropbox' : 'Dropbox (' + k + ')', j[k] && j[k].path); } catch (e) {}
   }
+  try { const j = JSON.parse(fs.readFileSync(path.join(h, '.dropbox', 'info.json'), 'utf8'));
+        for (const k of Object.keys(j)) add(k === 'personal' ? 'Dropbox' : 'Dropbox (' + k + ')', j[k] && j[k].path); } catch (e) {}
   add('Dropbox', path.join(h, 'Dropbox'));
+  add('Nextcloud', path.join(h, 'Nextcloud'));
   add('Google Drive', path.join(h, 'Google Drive'));
   for (const L of 'GHIJKLMNOPQRSTUVWXYZ') add('Google Drive', `${L}:\\My Drive`);
   add('iCloud Drive', path.join(h, 'iCloudDrive'));
@@ -564,7 +594,7 @@ ipcMain.handle('unmove-run', async (_e, root, paths) => {
       if (fs.existsSync(tmp)) { failed.push({ path: p, error: `${tmp} is in the way` }); continue; }
       const c = await moveTree(tgt, tmp, root);
       if (!c.ok) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); failed.push({ path: p, error: c.error }); continue; }
-      try { await fsp.rmdir(p); } catch (e) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); failed.push({ path: p, error: `couldn't remove the link (${e.code})` }); continue; }
+      try { if (WIN) await fsp.rmdir(p); else await fsp.unlink(p); } catch (e) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); failed.push({ path: p, error: `couldn't remove the link (${e.code})` }); continue; }
       try { await fsp.rename(tmp, p); }
       catch (e) { await fsp.symlink(tgt, p, 'junction').catch(() => {}); await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
                   failed.push({ path: p, error: `the folder is in use (${e.code})` }); continue; }
@@ -606,9 +636,31 @@ ipcMain.handle('backup-prune', async (_e, root, keep) => {
 const DATA_DIR = process.env.SAVECUBE_DATA || (fs.existsSync(path.join(ROOT, 'data-pc')) ? path.join(ROOT, 'data-pc') : path.join(USER_LIB, 'data'));
 const PS = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const { spawn } = require('child_process');
-function runPs(args, onLine, extraEnv) {
+const runPs = (args, onLine, extraEnv) => runChild(PS, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args], onLine, extraEnv);
+// A script run by the app's own Node (no separate install needed).
+const runNode = (args, onLine, extraEnv) => runChild(process.execPath, args, onLine, Object.assign({ ELECTRON_RUN_AS_NODE: '1' }, extraEnv || {}));
+// The Ludusavi manifest is downloaded on the first scan; a packaged copy can't write beside its scripts.
+const MANIFEST = () => process.env.SAVECUBE_MANIFEST || path.join(app.getPath('userData'), 'ludusavi-manifest.yaml');
+const runScan = (out, onLine) => WIN ? runPs(['-File', path.join(ROOT, 'scan-games.ps1'), '-Out', out, '-Stream'], onLine)
+  : runNode([path.join(ROOT, 'scan-linux.js'), '--out', out, '--stream', '--manifest', MANIFEST()], onLine);
+function runArt(o, onLine, env) {                 // square box art; o: { retryMisses, ids }
+  if (JS_TOOLS) return runNode([path.join(ROOT, 'scrape-art.js'), '--data', DATA_DIR, '--stream',
+    ...(o.retryMisses ? ['--retry-misses'] : []), ...(o.ids ? ['--ids', o.ids.join(',')] : [])], onLine, env);
+  return runPs(['-File', path.join(ROOT, 'scrape-art.ps1'), '-Square', '-Stream', '-Data', DATA_DIR,
+    ...(o.retryMisses ? ['-RetryMisses'] : []), ...(o.ids ? ['-Ids', o.ids.join(',')] : [])], onLine, env);
+}
+async function runBuild(data, out, onLine) {      // -> { code, tail, killed } like a child process
+  if (!JS_TOOLS) return runPs(['-File', path.join(ROOT, 'build-inline.ps1'), '-Data', data, '-Out', out], onLine);
+  const job = { js: true, killedByUs: false }; rescanChild = job;
+  try {
+    const r = await buildPage({ root: ROOT, data, out, imgUri, keyFile: KEY_FILE(), onLine, cancelled: () => job.killedByUs });
+    return { code: r.ok ? 0 : 1, tail: [], killed: !!r.cancelled };
+  } catch (e) { return { code: 1, tail: [String(e.message || e)], killed: false }; }
+  finally { if (rescanChild === job) rescanChild = null; imgCache.clear(); }
+}
+function runChild(cmd, args, onLine, extraEnv) {
   return new Promise(resolve => {
-    const ch = spawn(PS, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args], { windowsHide: true, cwd: ROOT, env: Object.assign({}, process.env, extraEnv || {}) });
+    const ch = spawn(cmd, args, { windowsHide: true, cwd: ROOT, env: Object.assign({}, process.env, extraEnv || {}) });
     rescanChild = ch; let buf = '', tail = [];
     const eat = d => { buf += d.toString(); const L = buf.split(/\r?\n/); buf = L.pop();
                        for (const l of L) { const t = l.trim(); if (t) { tail.push(t); if (tail.length > 30) tail.shift(); onLine && onLine(t); } } };
@@ -699,19 +751,19 @@ ipcMain.handle('manual-set', (_e, list) => {   // sync write so a reload right a
 async function rebuildPage(send) {
   send('build', 'Rebuilding the page…');
   const next = PAGE + '.new';
-  const r = await runPs(['-File', path.join(ROOT, 'build-inline.ps1'), '-Data', DATA_DIR, '-Out', next], l => send('build', l));
+  const r = await runBuild(DATA_DIR, next, l => send('build', l));
   if (r.killed) { await fsp.rm(next, { force: true }).catch(() => {});
                   return { ok: false, cancelled: true, error: 'Rebuild cancelled: the library was updated; the page rebuilds next time.' }; }
   if (r.code !== 0 || !fs.existsSync(next) || fs.statSync(next).size < 100000) {
     await fsp.rm(next, { force: true }).catch(() => {});
     return { ok: false, error: 'The rebuild failed; the old page is kept.', detail: r.tail.slice(-5) };
   }
-  await fsp.rename(next, PAGE);
+  await fsp.rename(next, PAGE); stampPage();
   return { ok: true };
 }
 // Square box art from SteamGridDB, then rebuild. A pasted key is tried first (passed by env, never on the
 // command line) and saved to sgdb.key only if SteamGridDB accepts it. The key itself never leaves main.js.
-const KEY_FILE = () => process.env.SAVECUBE_KEYFILE || path.join(ROOT, 'sgdb.key');   // tests: use a scratch key file
+const KEY_FILE = () => process.env.SAVECUBE_KEYFILE || path.join(WIN ? ROOT : app.getPath('userData'), 'sgdb.key');   // tests: use a scratch key file
 const readKey = () => { try { const k = fs.readFileSync(KEY_FILE(), 'ascii').trim(); return /^[0-9a-f]{32}$/i.test(k) ? k : ''; } catch (e) { return ''; } };
 ipcMain.on('art-key-state', ev => { ev.returnValue = { saved: !!readKey() }; });
 ipcMain.handle('art-key-forget', async () => {
@@ -733,10 +785,8 @@ ipcMain.handle('art-run', async (ev, key, opts) => {
     const before = await squares();
     send('art', 'Fetching square box art…');
     const env = { SAVECUBE_SGDB_KEY: key || fs.readFileSync(keyFile, 'ascii').trim() };
-    const args = ['-File', path.join(ROOT, 'scrape-art.ps1'), '-Square', '-Stream', '-Data', DATA_DIR];
-    if (opts.retryMisses) args.push('-RetryMisses');
     const live = liveSender(ev.sender);
-    const r = await runPs(args, l => { if (!artLine(l, live)) send('art', l); }, env);
+    const r = await runArt({ retryMisses: !!opts.retryMisses }, l => { if (!artLine(l, live)) send('art', l); }, env);
     live.flush();
     if (r.killed) return { ok: false, cancelled: true, error: 'Cancelled. Art fetched so far is kept; the page rebuilds next time.' };
     if (r.tail.some(l => /refused the key/i.test(l))) return { ok: false, error: 'SteamGridDB refused that key. Nothing was saved.' };
@@ -867,7 +917,8 @@ ipcMain.handle('rescan-info', () => ({ data: DATA_DIR, page: PAGE }));
 ipcMain.handle('rescan-cancel', () => {
   if (!rescanChild) return false;
   rescanChild.killedByUs = true;
-  try { spawn('taskkill', ['/PID', String(rescanChild.pid), '/T', '/F'], { windowsHide: true }); } catch (e) {}
+  if (rescanChild.js) return true;                 // an in-process page build stops at its next step
+  try { if (WIN) spawn('taskkill', ['/PID', String(rescanChild.pid), '/T', '/F'], { windowsHide: true }); else rescanChild.kill('SIGTERM'); } catch (e) {}
   return true;
 });
 // Handle a "SAVECUBE-ART <id> <icons/file>" line from scrape-art -Stream; the page redraws that box.
@@ -899,7 +950,7 @@ ipcMain.handle('rescan-run', async ev => {
     const work = JSON.parse(JSON.stringify(cur)), curIds = new Set(cur.games.map(g => g.id)), streamed = [];
     // scan; each game is merged and shown as it arrives
     send('scan', 'Looking for games and saves…');
-    let r = await runPs(['-File', path.join(ROOT, 'scan-games.ps1'), '-Out', tmp, '-Stream'], l => {
+    let r = await runScan(tmp, l => {
       if (!l.startsWith('SAVECUBE-GAME ')) { send('scan', l); return; }
       const g = decodeLine(l); if (!g || !g.name) return;
       streamed.push(g);
@@ -933,7 +984,7 @@ ipcMain.handle('rescan-run', async ev => {
     if (newIds.length && fs.existsSync(KEY_FILE()) && !process.env.SAVECUBE_NOART) {
       send('art', `Fetching box art for ${newIds.length} new game${newIds.length > 1 ? 's' : ''}…`);
       const env = { SAVECUBE_SGDB_KEY: fs.readFileSync(KEY_FILE(), 'ascii').trim() };
-      r = await runPs(['-File', path.join(ROOT, 'scrape-art.ps1'), '-Square', '-Stream', '-Data', DATA_DIR, '-Ids', newIds.join(',')], l => { if (!artLine(l, live)) send('art', l); }, env);
+      r = await runArt({ ids: newIds }, l => { if (!artLine(l, live)) send('art', l); }, env);
       live.flush();
       if (r.killed) artNote = ' · box art stopped part way';
     }
